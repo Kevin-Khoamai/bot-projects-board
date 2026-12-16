@@ -404,7 +404,7 @@ test('v0.7.0 anime wallpaper assets & manifest integrity: all 4 offline WebP fil
     readFile(path.resolve('panel/styles.css'), 'utf8')
   ])
   const manifest = JSON.parse(manifestRaw)
-  assert.equal(manifest.version, '0.9.2')
+  assert.equal(manifest.version, '0.9.3')
 
   const presetSetting = manifest.contributes.settings.find((s: any) => s.key === 'wallpaperPreset')
   assert.ok(presetSetting, 'wallpaperPreset setting must exist')
@@ -739,7 +739,7 @@ test('v0.9.0 Scheme A: 2-layer minimal header, collapsible filter drawer, framel
     readFile(path.resolve('panel/app.js'), 'utf8')
   ])
   const manifest = JSON.parse(manifestRaw)
-  assert.equal(manifest.version, '0.9.2')
+  assert.equal(manifest.version, '0.9.3')
   assert.deepEqual(
     manifest.capabilities.map((c: any) => c.kind),
     ['workspace:read', 'workspace:write', 'agent:read', 'settings:own']
@@ -896,10 +896,15 @@ test('v0.9.0 Scheme A: 2-layer minimal header, collapsible filter drawer, framel
   assert.ok(html.includes('1W + 1 对话'))
   assert.ok(html.includes('无需介入'))
 
-  // 3-layer hairline tree topology & 2-line compact Linear rows
-  assert.ok(html.includes('live-tree-list'))
-  assert.ok(html.includes('live-tree-branch'))
+  // v0.9.3 default 3-column matte SVG live topology + 1-click toggle back to hairline tree list
+  assert.ok(html.includes('live-topo-graph-shell'))
+  assert.ok(html.includes('live-topo-svg'))
   assert.ok(html.includes('is-linear-row op-row'))
+  await ui.click({ 'data-action': 'live-topo-view', 'data-view': 'list' })
+  const listHtml = ui.getHtml()
+  assert.ok(listHtml.includes('live-tree-list'))
+  assert.ok(listHtml.includes('live-tree-branch'))
+  await ui.click({ 'data-action': 'live-topo-view', 'data-view': 'graph' })
 
   // Toggle filter drawer open -> adds is-open class
   await ui.click({ 'data-action': 'toggle-filter-drawer' })

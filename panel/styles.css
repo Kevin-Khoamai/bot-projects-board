@@ -6209,3 +6209,570 @@ html.light .active-chat-jump:hover {
   border-color: var(--border-strong);
   color: var(--text-primary);
 }
+
+
+/* =========================================================================
+   v0.9.3 — Matte Minimalist 3-Column SVG Live Execution Topology
+   ========================================================================= */
+:root {
+  --lt-canvas-bg: #0c0d10;
+  --lt-grid-dot: rgba(255, 255, 255, 0.055);
+  --lt-card-bg: #121417;
+  --lt-card-hover: #181a1f;
+  --lt-card-border: rgba(255, 255, 255, 0.085);
+  --lt-card-border-hover: rgba(255, 255, 255, 0.20);
+  --lt-card-focus-border: rgba(244, 244, 245, 0.55);
+  --lt-edge-owns: rgba(52, 211, 153, 0.50);
+  --lt-edge-ok: rgba(52, 211, 153, 0.82);
+  --lt-edge-warn: rgba(245, 158, 11, 0.80);
+  --lt-edge-chat: rgba(96, 165, 250, 0.84);
+  --lt-edge-dep: rgba(245, 158, 11, 0.72);
+}
+
+html.light {
+  --lt-canvas-bg: #f8f8fa;
+  --lt-grid-dot: rgba(9, 9, 11, 0.085);
+  --lt-card-bg: #ffffff;
+  --lt-card-hover: #f4f4f5;
+  --lt-card-border: #e4e4e7;
+  --lt-card-border-hover: #a1a1aa;
+  --lt-card-focus-border: #18181b;
+  --lt-edge-owns: rgba(22, 163, 74, 0.55);
+  --lt-edge-ok: rgba(22, 163, 74, 0.86);
+  --lt-edge-warn: rgba(217, 119, 6, 0.86);
+  --lt-edge-chat: rgba(37, 99, 235, 0.86);
+  --lt-edge-dep: rgba(217, 119, 6, 0.78);
+}
+
+/* Header bar layout: crisp single line at 380px / 420px, graceful wrap if deps toggle also appears */
+.live-topo-sec-lbl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px 8px;
+}
+
+.live-topo-sec-title {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.live-topo-sec-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+/* Compact binary switch: 清单 | 拓扑图 */
+.lt-view-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px;
+  border-radius: 5px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.lt-view-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 3.5px 7px;
+  border-radius: 3.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.lt-view-btn:hover {
+  color: var(--text-primary);
+}
+
+.lt-view-btn.active {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+html.light .lt-view-btn.active {
+  background: #ffffff;
+  color: #09090b;
+  box-shadow: 0 1px 2px rgba(9, 9, 11, 0.06), inset 0 0 0 1px #e4e4e7;
+}
+
+.lt-dir-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.lt-dir-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+/* Also refine topo-mode-switch inside live-topo header to match Linear hairline */
+.live-topo-sec-actions .topo-mode-switch {
+  padding: 1.5px;
+  border-radius: 5px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.live-topo-sec-actions .topo-mode-btn {
+  padding: 3.5px 6px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  border-radius: 3.5px;
+  color: var(--text-muted);
+}
+
+.live-topo-sec-actions .topo-mode-btn.active {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+/* Matte SVG Canvas Shell */
+.live-topo-graph-shell {
+  width: 100%;
+  max-width: 100%;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--lt-canvas-bg);
+  background-image: radial-gradient(var(--lt-grid-dot) 1px, transparent 1px);
+  background-size: 16px 16px;
+  overflow: hidden;
+  box-shadow: none;
+}
+
+html.has-wallpaper .live-topo-graph-shell {
+  background-color: var(--glass-canvas);
+  border-color: var(--glass-border);
+  backdrop-filter: blur(var(--glass-blur, 12px));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 12px));
+}
+
+.live-topo-graph-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.live-topo-graph-scroll::-webkit-scrollbar {
+  height: 5px;
+}
+
+.live-topo-graph-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.live-topo-graph-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 99px;
+}
+
+.live-topo-stage {
+  position: relative;
+  user-select: none;
+}
+
+.live-topo-stage[data-live-topo-dir="TB"] {
+  margin: 0 auto;
+}
+
+/* Tier Column Headers (LR) & Flow Breadcrumb (TB) */
+.lt-tier-label {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 2px 3px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  pointer-events: none;
+  z-index: 2;
+  white-space: nowrap;
+}
+
+.lt-tier-cnt {
+  font-size: 9.5px;
+  color: var(--text-secondary);
+  opacity: 0.85;
+}
+
+.lt-tb-breadcrumb {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  pointer-events: none;
+  z-index: 2;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.lt-tb-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lt-tb-sep {
+  opacity: 0.5;
+}
+
+/* SVG Edges Layer */
+.live-topo-svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  pointer-events: none;
+  overflow: visible;
+  z-index: 1;
+}
+
+.lt-edge-group {
+  transition: opacity 130ms ease;
+}
+
+.lt-edge-path {
+  fill: none;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke-width 130ms ease, opacity 130ms ease;
+}
+
+.lt-edge-path.lt-tone-owns {
+  stroke: var(--lt-edge-owns);
+}
+
+.lt-edge-path.lt-tone-ok {
+  stroke: var(--lt-edge-ok);
+}
+
+.lt-edge-path.lt-tone-warn {
+  stroke: var(--lt-edge-warn);
+}
+
+.lt-edge-path.lt-tone-chat {
+  stroke: var(--lt-edge-chat);
+  stroke-dasharray: 4 3;
+}
+
+.lt-edge-path.lt-tone-dep {
+  stroke: var(--lt-edge-dep);
+  stroke-dasharray: 2.5 2.5;
+}
+
+.lt-marker-owns { fill: var(--lt-edge-owns); }
+.lt-marker-ok { fill: var(--lt-edge-ok); }
+.lt-marker-warn { fill: var(--lt-edge-warn); }
+.lt-marker-chat { fill: var(--lt-edge-chat); }
+.lt-marker-dep { fill: var(--lt-edge-dep); }
+
+.lt-port-dot.lt-tone-owns { fill: var(--lt-edge-owns); }
+.lt-port-dot.lt-tone-ok { fill: var(--lt-edge-ok); }
+.lt-port-dot.lt-tone-warn { fill: var(--lt-edge-warn); }
+.lt-port-dot.lt-tone-chat { fill: var(--lt-edge-chat); }
+.lt-port-dot.lt-tone-dep { fill: var(--lt-edge-dep); }
+
+.lt-pulse-dot {
+  opacity: 0.78;
+}
+
+.lt-pulse-dot.lt-dot-ok { fill: var(--sig-ok-soft); }
+.lt-pulse-dot.lt-dot-warn { fill: var(--sig-warn); }
+.lt-pulse-dot.lt-dot-chat { fill: var(--sig-blue); }
+
+@media (prefers-reduced-motion: reduce) {
+  .lt-pulse-dot {
+    display: none;
+  }
+}
+
+/* Matte Minimalist Node Cards (overrides legacy neon .live-topo-node cleanly) */
+.live-topo-stage .live-topo-node-wrap {
+  position: absolute;
+  z-index: 3;
+  transition: opacity 130ms ease;
+}
+
+.live-topo-node.live-topo-card,
+.live-topo-node.kind-bot.live-topo-card,
+.live-topo-node.kind-item.live-topo-card,
+.live-topo-node.kind-worker.live-topo-card,
+.live-topo-node.kind-worker.is-running.live-topo-card,
+.live-topo-node.kind-worker.is-waiting.live-topo-card,
+.live-topo-node.kind-chat.live-topo-card {
+  appearance: none;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 6px 8px 6px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--lt-card-border);
+  border-left: 1px solid var(--lt-card-border);
+  background: var(--lt-card-bg);
+  color: var(--text-primary);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  box-shadow: none;
+  outline: none;
+  transform: none;
+  overflow: hidden;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.live-topo-node.kind-bot.live-topo-card {
+  box-shadow: inset 2px 0 0 rgba(161, 161, 170, 0.42);
+}
+
+.live-topo-node.kind-item.live-topo-card {
+  box-shadow: inset 2px 0 0 rgba(52, 211, 153, 0.56);
+}
+
+.live-topo-node.kind-worker.is-running.live-topo-card {
+  box-shadow: inset 2px 0 0 rgba(52, 211, 153, 0.78);
+}
+
+.live-topo-node.kind-worker.is-waiting.live-topo-card {
+  box-shadow: inset 2px 0 0 rgba(245, 158, 11, 0.78);
+}
+
+.live-topo-node.kind-chat.live-topo-card {
+  box-shadow: inset 2px 0 0 rgba(96, 165, 250, 0.78);
+}
+
+html.light .live-topo-node.kind-bot.live-topo-card {
+  box-shadow: inset 2px 0 0 rgba(82, 82, 91, 0.42);
+}
+
+html.light .live-topo-node.kind-item.live-topo-card {
+  box-shadow: inset 2px 0 0 rgba(22, 163, 74, 0.62);
+}
+
+html.light .live-topo-node.kind-worker.is-running.live-topo-card {
+  box-shadow: inset 2px 0 0 rgba(22, 163, 74, 0.80);
+}
+
+html.light .live-topo-node.kind-worker.is-waiting.live-topo-card {
+  box-shadow: inset 2px 0 0 rgba(217, 119, 6, 0.80);
+}
+
+html.light .live-topo-node.kind-chat.live-topo-card {
+  box-shadow: inset 2px 0 0 rgba(37, 99, 235, 0.80);
+}
+
+.live-topo-node.live-topo-card:hover {
+  background: var(--lt-card-hover);
+  border-color: var(--lt-card-border-hover);
+  transform: none;
+}
+
+.live-topo-node.live-topo-card.is-focused {
+  background: var(--lt-card-hover);
+  border-color: var(--lt-card-focus-border);
+  outline: none;
+}
+
+html.has-wallpaper .live-topo-node.live-topo-card {
+  background: var(--glass-surface-strong);
+  border-color: var(--glass-border);
+}
+
+html.has-wallpaper .live-topo-node.live-topo-card:hover {
+  background: var(--glass-surface-hover);
+  border-color: var(--glass-border-strong);
+}
+
+.ltc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
+  line-height: 1.15;
+}
+
+.ltc-tag-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ltc-kind {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ltc-metric {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.live-topo-card .lt-elapsed {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--sig-ok-soft);
+}
+
+.live-topo-card.kind-worker.is-waiting .lt-elapsed {
+  color: var(--sig-warn);
+}
+
+.live-topo-card.kind-chat .lt-elapsed {
+  color: var(--sig-blue);
+}
+
+.ltc-title {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ltc-sub {
+  font-size: 9.5px;
+  line-height: 1.2;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Hover / Selected Lineage Highlighting (zero re-render, 130ms smooth fade) */
+.live-topo-stage.has-lt-focus .live-topo-node-wrap:not(.is-lt-active) {
+  opacity: 0.34;
+}
+
+.live-topo-stage.has-lt-focus .lt-edge-group:not(.is-lt-active) {
+  opacity: 0.16;
+}
+
+.live-topo-stage.has-lt-focus .lt-edge-group.is-lt-active .lt-edge-path {
+  stroke-width: 2;
+}
+
+.live-topo-stage.has-lt-focus .live-topo-node-wrap.is-lt-active .live-topo-card {
+  border-color: var(--lt-card-border-hover);
+}
+
+/* Quiet 1-Line Bottom Legend */
+.lt-graph-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--bg-surface);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+html.has-wallpaper .lt-graph-legend {
+  background: var(--glass-surface);
+  border-top-color: var(--glass-border);
+}
+
+.lt-legend-items {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.lt-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.lt-leg-line {
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  border-top-width: 1.5px;
+}
+
+.lt-leg-line.is-solid-ok {
+  border-top-style: solid;
+  border-top-color: var(--lt-edge-ok);
+}
+
+.lt-leg-line.is-solid-warn {
+  border-top-style: solid;
+  border-top-color: var(--lt-edge-warn);
+}
+
+.lt-leg-line.is-dashed-chat {
+  border-top-style: dashed;
+  border-top-color: var(--lt-edge-chat);
+}
+
+.lt-legend-summary {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
