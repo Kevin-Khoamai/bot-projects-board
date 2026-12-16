@@ -4,9 +4,11 @@
   const POLL_INTERVAL_MS = 45_000
   const PUSH_FRESH_WINDOW_MS = 30_000
   const REQUEST_TIMEOUT_MS = 25_000
-  const PANEL_VERSION = 'v0.9.2'
+  const PANEL_VERSION = 'v0.9.3'
   const APPEARANCE_STORAGE_KEY = 'bot-projects-board.appearance.v1'
   const DAG_STORAGE_KEY = 'bot-projects-board.dag-snapshot.v1'
+  const LIVE_TOPO_VIEW_STORAGE_KEY = 'bot-projects-board.live-topo-view.v1'
+  const LIVE_TOPO_DIR_STORAGE_KEY = 'bot-projects-board.live-topo-dir.v1'
   const MAX_DAG_STORAGE_BYTES = 180_000
   const MAX_CUSTOM_DATA_URL_LEN = 360_000
 
@@ -59,6 +61,8 @@
     layoutDir: 'LR', // 'LR' | 'TB'
     layoutDirManual: false,
     dagTopoMode: 'auto', // 'auto' | 'deps' | 'live'
+    liveTopoView: 'graph', // 'graph' | 'list' (default 'graph' 3-column matte SVG)
+    liveTopoDir: 'LR', // 'LR' | 'TB' (default 'LR' horizontal 3-column flow)
     // Workers View state (v0.8.0)
     workerStatusFilter: 'all', // 'all' | 'running' | 'waiting' | 'completed' | 'failed'
     workerBotFilter: 'all',
@@ -296,6 +300,43 @@
       // ignore corrupt local cache
     }
     applyWallpaperToDom()
+  }
+
+  function loadLiveTopoPrefsFromLocalStorage() {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.getItem === 'function') {
+        const savedView = localStorage.getItem(LIVE_TOPO_VIEW_STORAGE_KEY)
+        if (savedView === 'graph' || savedView === 'list') {
+          state.liveTopoView = savedView
+        }
+        const savedDir = localStorage.getItem(LIVE_TOPO_DIR_STORAGE_KEY)
+        if (savedDir === 'LR' || savedDir === 'TB') {
+          state.liveTopoDir = savedDir
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function saveLiveTopoViewToLocalStorage(view) {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.setItem === 'function') {
+        localStorage.setItem(LIVE_TOPO_VIEW_STORAGE_KEY, view)
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function saveLiveTopoDirToLocalStorage(dir) {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.setItem === 'function') {
+        localStorage.setItem(LIVE_TOPO_DIR_STORAGE_KEY, dir)
+      }
+    } catch {
+      // ignore storage errors
+    }
   }
 
   function compactDagNodeForStorage(n, maxTextLen) {
@@ -3217,104 +3258,342 @@
     }
   }
 
+  function collectLiveTopologyLineage(edges, focusNodeId) {
+    const nodeIds = new Set()
+    const edgeIds = new Set()
+    if (!focusNodeId || !Array.isArray(edges)) {
+      return { nodeIds, edgeIds }
+    }
+    nodeIds.add(focusNodeId)
+
+    // Traverse upstream (to -> from)
+    const upQueue = [focusNodeId]
+    const upVisited = new Set([focusNodeId])
+    while (upQueue.length > 0) {
+      const cur = upQueue.shift()
+      for (const e of edges) {
+        if (!e || e.to !== cur) continue
+        edgeIds.add(e.id)
+        if (e.from && !upVisited.has(e.from)) {
+          upVisited.add(e.from)
+          nodeIds.add(e.from)
+          upQueue.push(e.from)
+        }
+      }
+    }
+
+    // Traverse downstream (from -> to)
+    const downQueue = [focusNodeId]
+    const downVisited = new Set([focusNodeId])
+    while (downQueue.length > 0) {
+      const cur = downQueue.shift()
+      for (const e of edges) {
+        if (!e || e.from !== cur) continue
+        edgeIds.add(e.id)
+        if (e.to && !downVisited.has(e.to)) {
+          downVisited.add(e.to)
+          nodeIds.add(e.to)
+          downQueue.push(e.to)
+        }
+      }
+    }
+
+    return { nodeIds, edgeIds }
+  }
+
+  function buildLiveTopologyHierarchy(topo) {
+    const nodes = Array.isArray(topo && topo.nodes) ? topo.nodes : []
+    const edges = Array.isArray(topo && topo.edges) ? topo.edges : []
+    const byId = new Map(nodes.map((n) => [n.id, n]))
+    const bots = nodes.filter((n) => n.kind === 'bot' || n.column === 0)
+    const items = nodes.filter((n) => n.kind === 'item' || n.column === 1)
+    const execs = nodes.filter((n) => n.kind === 'worker' || n.kind === 'chat' || n.column === 2)
+
+    const itemsByBot = new Map()
+    const leavesByItem = new Map()
+    const directLeavesByBot = new Map()
+    const assignedLeafIds = new Set()
+    const assignedItemIds = new Set()
+
+    for (const e of edges) {
+      const src = byId.get(e.from)
+      const dst = byId.get(e.to)
+      if (!src || !dst) continue
+      if (src.kind === 'bot' && dst.kind === 'item') {
+        if (!itemsByBot.has(src.id)) itemsByBot.set(src.id, [])
+        if (!itemsByBot.get(src.id).some((x) => x.id === dst.id)) itemsByBot.get(src.id).push(dst)
+        assignedItemIds.add(dst.id)
+      } else if (src.kind === 'item' && (dst.kind === 'worker' || dst.kind === 'chat')) {
+        if (!leavesByItem.has(src.id)) leavesByItem.set(src.id, [])
+        if (!leavesByItem.get(src.id).some((x) => x.id === dst.id)) leavesByItem.get(src.id).push(dst)
+        assignedLeafIds.add(dst.id)
+      } else if (src.kind === 'bot' && (dst.kind === 'worker' || dst.kind === 'chat')) {
+        if (!directLeavesByBot.has(src.id)) directLeavesByBot.set(src.id, [])
+        if (!directLeavesByBot.get(src.id).some((x) => x.id === dst.id)) directLeavesByBot.get(src.id).push(dst)
+        assignedLeafIds.add(dst.id)
+      }
+    }
+
+    const botByName = new Map(bots.map((b) => [b.botName, b]))
+    for (const n of nodes) {
+      if (n.kind === 'item' && !assignedItemIds.has(n.id)) {
+        const b = botByName.get(n.botName)
+        if (b) {
+          if (!itemsByBot.has(b.id)) itemsByBot.set(b.id, [])
+          if (!itemsByBot.get(b.id).some((x) => x.id === n.id)) itemsByBot.get(b.id).push(n)
+          assignedItemIds.add(n.id)
+        }
+      } else if ((n.kind === 'worker' || n.kind === 'chat') && !assignedLeafIds.has(n.id)) {
+        const b = botByName.get(n.botName)
+        if (b) {
+          if (!directLeavesByBot.has(b.id)) directLeavesByBot.set(b.id, [])
+          directLeavesByBot.get(b.id).push(n)
+          assignedLeafIds.add(n.id)
+        }
+      }
+    }
+
+    // Remove duplicates if a leaf was somehow listed under both an item and directly under a bot
+    for (const b of bots) {
+      const bItems = itemsByBot.get(b.id) || []
+      const itemLeafIds = new Set()
+      for (const it of bItems) {
+        for (const lf of leavesByItem.get(it.id) || []) itemLeafIds.add(lf.id)
+      }
+      if (directLeavesByBot.has(b.id)) {
+        directLeavesByBot.set(
+          b.id,
+          directLeavesByBot.get(b.id).filter((lf) => !itemLeafIds.has(lf.id))
+        )
+      }
+    }
+
+    return { nodes, edges, byId, bots, items, execs, itemsByBot, leavesByItem, directLeavesByBot }
+  }
+
   function computeLiveTopologyLayout(topo, direction) {
     const isLR = direction !== 'TB'
-    const allNodes = Array.isArray(topo.nodes) ? topo.nodes : []
-    const allEdges = Array.isArray(topo.edges) ? topo.edges : []
+    const h = buildLiveTopologyHierarchy(topo)
+    const allNodes = h.nodes
+    const allEdges = h.edges
 
-    // Determine non-empty tiers so 2-tier graphs (Bot -> Worker/Chat with 0 items) stay compact
+    if (allNodes.length === 0) {
+      return {
+        direction: isLR ? 'LR' : 'TB',
+        width: 348,
+        height: 112,
+        tierHeaders: [],
+        posById: {},
+        edges: []
+      }
+    }
+
+    const hasItemsTier = h.items.length > 0
+    const hasExecTier = h.execs.length > 0
+    const hasDependsEdges = allEdges.some((e) => e.kind === 'depends')
+
     const tiersRaw = [
-      { col: 0, label: '🤖 活跃 Bot', nodes: allNodes.filter((n) => n.column === 0) },
-      { col: 1, label: '🟢 运行中任务 Item', nodes: allNodes.filter((n) => n.column === 1) },
-      { col: 2, label: '⚡ 实时并发执行（Worker / 对话）', nodes: allNodes.filter((n) => n.column === 2) }
+      { col: 0, label: 'L0 · BOT', shortLabel: 'L0 BOT', nodes: h.bots },
+      { col: 1, label: 'L1 · 运行中任务', shortLabel: 'L1 任务', nodes: h.items },
+      { col: 2, label: 'L2 · WORKER / 活跃对话', shortLabel: 'L2 执行', nodes: h.execs }
     ]
     const activeTiers = tiersRaw.filter((t) => t.nodes.length > 0)
 
-    const padX = 20
-    const padY = 46
-    const nodeW = isLR ? 246 : 232
-    const nodeH = 80
-    const gapX = isLR ? 84 : 16
-    const gapY = isLR ? 14 : 58
-
     const posById = {}
-    let maxW = 320
-    let maxH = 180
     const tierHeaders = []
+    let maxW = 348
+    let maxH = 112
+    const colX = {}
+    const colW = {}
+    const gapX = hasItemsTier ? 46 : 48
 
     if (isLR) {
-      // Group vertically by Bot swimlanes so Bot -> Items -> Workers/Chats align cleanly with zero crossings
-      const botNodes = tiersRaw[0].nodes
-      const itemNodes = tiersRaw[1].nodes
-      const execNodes = tiersRaw[2].nodes
-      const hasItemsTier = itemNodes.length > 0
-      const hasExecTier = execNodes.length > 0
+      const padX = 14
+      const padTop = 34
+      const padBottom = 14
+      const nodeH = 64
+      const gapY = 10
+      const laneGap = 18
 
-      let colIdx = 0
-      const colX = {}
+      colW[0] = hasItemsTier ? 138 : 134
+      colW[1] = 178
+      colW[2] = hasItemsTier ? 190 : 196
+
+      let curX = padX
       for (const tier of activeTiers) {
-        const x = padX + colIdx * (nodeW + gapX)
-        colX[tier.col] = x
-        tierHeaders.push({ label: tier.label, count: tier.nodes.length, x, y: 12, width: nodeW })
-        maxW = Math.max(maxW, x + nodeW + padX)
-        colIdx += 1
+        colX[tier.col] = curX
+        tierHeaders.push({
+          col: tier.col,
+          label: tier.label,
+          shortLabel: tier.shortLabel,
+          count: tier.nodes.length,
+          x: curX,
+          y: 10,
+          width: colW[tier.col]
+        })
+        curX += colW[tier.col] + gapX
       }
+      const rightEdge = curX - gapX + padX + (hasDependsEdges && !hasExecTier ? 16 : 0)
+      maxW = Math.max(hasItemsTier ? 360 : 348, rightEdge)
 
-      let cursorY = padY
-      const placedBots = new Set()
-      for (const botNode of botNodes) {
-        placedBots.add(botNode.botName)
-        const bItems = itemNodes.filter((n) => n.botName === botNode.botName)
-        const bExecs = execNodes.filter((n) => n.botName === botNode.botName)
-        const laneRows = Math.max(1, bItems.length, bExecs.length)
-        const laneHeight = laneRows * nodeH + Math.max(0, laneRows - 1) * gapY
+      let cursorY = padTop
+      for (const bot of h.bots) {
+        const bItems = h.itemsByBot.get(bot.id) || []
+        const bDirect = h.directLeavesByBot.get(bot.id) || []
+        const laneStartY = cursorY
+        let rowY = cursorY
 
-        // Vertically center the Bot node alongside its swimlane
-        const botY = cursorY + Math.round((laneHeight - nodeH) / 2)
-        posById[botNode.id] = { x: colX[0], y: botY, width: nodeW, height: nodeH }
-
-        if (hasItemsTier && bItems.length > 0) {
-          const itemsH = bItems.length * nodeH + Math.max(0, bItems.length - 1) * gapY
-          const startY = cursorY + Math.round((laneHeight - itemsH) / 2)
-          bItems.forEach((it, idx) => {
-            posById[it.id] = { x: colX[1], y: startY + idx * (nodeH + gapY), width: nodeW, height: nodeH }
-          })
+        // 1) Item sub-lanes: each Item vertically centered alongside its own Workers/Leaves
+        for (const it of bItems) {
+          const itLeaves = h.leavesByItem.get(it.id) || []
+          const subRows = Math.max(1, itLeaves.length)
+          const subH = subRows * nodeH + Math.max(0, subRows - 1) * gapY
+          if (colX[1] != null) {
+            posById[it.id] = {
+              x: colX[1],
+              y: rowY + Math.round((subH - nodeH) / 2),
+              width: colW[1],
+              height: nodeH
+            }
+          }
+          if (colX[2] != null) {
+            itLeaves.forEach((lf, idx) => {
+              if (!posById[lf.id]) {
+                posById[lf.id] = {
+                  x: colX[2],
+                  y: rowY + idx * (nodeH + gapY),
+                  width: colW[2],
+                  height: nodeH
+                }
+              }
+            })
+          }
+          rowY += subH + gapY
         }
 
-        if (hasExecTier && bExecs.length > 0) {
-          const execsH = bExecs.length * nodeH + Math.max(0, bExecs.length - 1) * gapY
-          const startY = cursorY + Math.round((laneHeight - execsH) / 2)
-          bExecs.forEach((ex, idx) => {
-            posById[ex.id] = { x: colX[2], y: startY + idx * (nodeH + gapY), width: nodeW, height: nodeH }
-          })
+        // 2) Direct Bot -> Leaf rows (active chats / orphan workers): placed BELOW this Bot's items
+        //    so their L1 horizontal corridor is 100% empty and bypass curves never cross L1 cards!
+        for (const lf of bDirect) {
+          if (colX[2] != null && !posById[lf.id]) {
+            posById[lf.id] = {
+              x: colX[2],
+              y: rowY,
+              width: colW[2],
+              height: nodeH
+            }
+            rowY += nodeH + gapY
+          }
         }
 
-        cursorY += laneHeight + gapY + 10
-        maxH = Math.max(maxH, cursorY + 12)
+        if (rowY === laneStartY) {
+          rowY += nodeH + gapY
+        }
+        const laneH = Math.max(nodeH, rowY - gapY - laneStartY)
+        posById[bot.id] = {
+          x: colX[0],
+          y: laneStartY + Math.round((laneH - nodeH) / 2),
+          width: colW[0],
+          height: nodeH
+        }
+        cursorY = laneStartY + laneH + laneGap
+        maxH = Math.max(maxH, laneStartY + laneH + padBottom)
       }
 
-      // Safety placement for any orphan nodes whose bot wasn't in botNodes
+      // Safety placement for any unplaced orphan nodes (guarantees zero drop & zero overlap)
       for (const tier of activeTiers) {
         for (const n of tier.nodes) {
           if (!posById[n.id]) {
-            posById[n.id] = { x: colX[tier.col], y: cursorY, width: nodeW, height: nodeH }
+            posById[n.id] = {
+              x: colX[tier.col],
+              y: cursorY,
+              width: colW[tier.col],
+              height: nodeH
+            }
             cursorY += nodeH + gapY
-            maxH = Math.max(maxH, cursorY + 12)
+            maxH = Math.max(maxH, cursorY - gapY + padBottom)
           }
         }
       }
     } else {
-      let curY = 24
+      // TB (Vertical Flow): Compact left-rail indented SVG flow fitting cleanly inside 380px / 420px
+      // with ZERO horizontal scroll and ZERO card overlap!
+      const stageW = 348
+      const padX = 12
+      const padRight = hasDependsEdges ? 24 : 12
+      const padTop = 32
+      const padBottom = 14
+      const indent = 24
+      const botH = 54
+      const itemH = 58
+      const leafH = 58
+      const gapY = 10
+      const laneGap = 16
+
+      const botX = padX
+      const botW = stageW - botX - padRight
+      const itemX = padX + indent
+      const itemW = stageW - itemX - padRight
+      const leafUnderItemX = padX + indent * 2
+      const leafUnderItemW = stageW - leafUnderItemX - padRight
+      const directLeafX = padX + indent
+      const directLeafW = stageW - directLeafX - padRight
+
+      maxW = stageW
       for (const tier of activeTiers) {
-        tierHeaders.push({ label: tier.label, count: tier.nodes.length, x: padX, y: curY, width: 280 })
-        curY += 26
-        tier.nodes.forEach((n, idx) => {
-          const x = padX + idx * (nodeW + gapX)
-          posById[n.id] = { x, y: curY, width: nodeW, height: nodeH }
-          maxW = Math.max(maxW, x + nodeW + padX)
+        tierHeaders.push({
+          col: tier.col,
+          label: tier.label,
+          shortLabel: tier.shortLabel,
+          count: tier.nodes.length,
+          x: padX,
+          y: 10,
+          width: stageW - padX * 2
         })
-        curY += nodeH + gapY
-        maxH = Math.max(maxH, curY - gapY + 24)
+      }
+
+      let cursorY = padTop
+      for (const bot of h.bots) {
+        posById[bot.id] = { x: botX, y: cursorY, width: botW, height: botH }
+        cursorY += botH + gapY
+
+        const bItems = h.itemsByBot.get(bot.id) || []
+        for (const it of bItems) {
+          posById[it.id] = { x: itemX, y: cursorY, width: itemW, height: itemH }
+          cursorY += itemH + gapY
+
+          const itLeaves = h.leavesByItem.get(it.id) || []
+          for (const lf of itLeaves) {
+            if (!posById[lf.id]) {
+              posById[lf.id] = { x: leafUnderItemX, y: cursorY, width: leafUnderItemW, height: leafH }
+              cursorY += leafH + gapY
+            }
+          }
+        }
+
+        const bDirect = h.directLeavesByBot.get(bot.id) || []
+        for (const lf of bDirect) {
+          if (!posById[lf.id]) {
+            posById[lf.id] = { x: directLeafX, y: cursorY, width: directLeafW, height: leafH }
+            cursorY += leafH + gapY
+          }
+        }
+
+        maxH = Math.max(maxH, cursorY - gapY + padBottom)
+        cursorY += laneGap - gapY
+      }
+
+      // Safety placement for orphan nodes
+      for (const tier of activeTiers) {
+        const tx = tier.col === 0 ? botX : tier.col === 1 ? itemX : directLeafX
+        const tw = tier.col === 0 ? botW : tier.col === 1 ? itemW : directLeafW
+        const th = tier.col === 0 ? botH : tier.col === 1 ? itemH : leafH
+        for (const n of tier.nodes) {
+          if (!posById[n.id]) {
+            posById[n.id] = { x: tx, y: cursorY, width: tw, height: th }
+            cursorY += th + gapY
+            maxH = Math.max(maxH, cursorY - gapY + padBottom)
+          }
+        }
       }
     }
 
@@ -3323,46 +3602,79 @@
       const a = posById[e.from]
       const b = posById[e.to]
       if (!a || !b) continue
+      const srcNode = h.byId.get(e.from)
+      const dstNode = h.byId.get(e.to)
+      const isWaiting = Boolean(dstNode && dstNode.kind === 'worker' && dstNode.status === 'waiting')
+      const isDirectBypass = Boolean(
+        isLR &&
+          hasItemsTier &&
+          srcNode &&
+          srcNode.kind === 'bot' &&
+          dstNode &&
+          (dstNode.kind === 'worker' || dstNode.kind === 'chat')
+      )
+
+      let x1 = 0
+      let y1 = 0
+      let x2 = 0
+      let y2 = 0
       let path = ''
+
       if (e.kind === 'depends') {
-        // Same-column curved dependency arc
-        if (isLR) {
-          const x1 = a.x + a.width
-          const y1 = a.y + a.height * 0.5
-          const x2 = b.x + b.width
-          const y2 = b.y + b.height * 0.5
-          const ctrlX = Math.max(x1, x2) + 34
-          path = `M ${x1} ${y1} C ${ctrlX} ${y1}, ${ctrlX} ${y2}, ${x2} ${y2}`
-        } else {
-          const x1 = a.x + a.width * 0.5
-          const y1 = a.y + a.height
-          const x2 = b.x + b.width * 0.5
-          const y2 = b.y + b.height
-          const ctrlY = Math.max(y1, y2) + 28
-          path = `M ${x1} ${y1} C ${x1} ${ctrlY}, ${x2} ${ctrlY}, ${x2} ${y2}`
-        }
+        x1 = a.x + a.width
+        y1 = a.y + a.height * 0.5
+        x2 = b.x + b.width
+        y2 = b.y + b.height * 0.5
+        const ctrlX = Math.max(x1, x2) + (isLR ? 22 : 16)
+        path = `M ${x1} ${y1} C ${ctrlX} ${y1}, ${ctrlX} ${y2}, ${x2} ${y2}`
       } else if (isLR) {
-        const x1 = a.x + a.width
-        const y1 = a.y + a.height * 0.5
-        const x2 = b.x
-        const y2 = b.y + b.height * 0.5
-        const dx = Math.max(26, (x2 - x1) * 0.48)
-        path = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
+        x1 = a.x + a.width
+        y1 = a.y + a.height * 0.5
+        x2 = b.x
+        y2 = b.y + b.height * 0.5
+        const botHasItems = (h.itemsByBot.get(e.from) || []).length > 0
+        if (isDirectBypass && botHasItems && colX[1] != null) {
+          // C1-smooth gutter bypass: curve down inside L0-L1 gap, then glide straight through empty L1 corridor
+          const gutterX = x1 + Math.round(gapX * 0.52)
+          const entryX = colX[1] - 4
+          path = `M ${x1} ${y1} C ${gutterX} ${y1}, ${gutterX} ${y2}, ${entryX} ${y2} L ${x2} ${y2}`
+        } else {
+          const dx = Math.max(20, (x2 - x1) * 0.48)
+          path = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
+        }
       } else {
-        const x1 = a.x + a.width * 0.5
-        const y1 = a.y + a.height
-        const x2 = b.x + b.width * 0.5
-        const y2 = b.y
-        const dy = Math.max(24, (y2 - y1) * 0.48)
-        path = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`
+        // TB rounded circuit elbow: parent bottom-left rail -> child left-center port
+        x1 = a.x + 12
+        y1 = a.y + a.height
+        x2 = b.x
+        y2 = b.y + b.height * 0.5
+        const r = Math.min(10, Math.max(4, (y2 - y1) * 0.45), Math.max(4, (x2 - x1) * 0.7))
+        if (y2 > y1 + r && x2 > x1 + r) {
+          path = `M ${x1} ${y1} L ${x1} ${y2 - r} Q ${x1} ${y2}, ${x1 + r} ${y2} L ${x2} ${y2}`
+        } else {
+          const dy = Math.max(16, Math.abs(y2 - y1) * 0.48)
+          path = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`
+        }
       }
-      laidEdges.push({ ...e, path })
+
+      const isAnimated = (e.kind === 'executes' && !isWaiting) || e.kind === 'chat'
+      laidEdges.push({
+        ...e,
+        x1,
+        y1,
+        x2,
+        y2,
+        path,
+        isWaiting,
+        isDirectBypass,
+        isAnimated
+      })
     }
 
     return {
       direction: isLR ? 'LR' : 'TB',
-      width: Math.max(360, maxW),
-      height: Math.max(160, maxH),
+      width: Math.max(348, Math.round(maxW)),
+      height: Math.max(112, Math.round(maxH)),
       tierHeaders,
       posById,
       edges: laidEdges
@@ -3372,50 +3684,61 @@
   function renderLiveTopologyNodeCard(n) {
     if (n.kind === 'bot') {
       const isSelectedBot = state.selectedBot === n.botName
+      const isActive = (n.totalConcurrency || 0) > 0 || n.status === 'working'
       return `
         <button
           type="button"
-          class="live-topo-node kind-bot ${isSelectedBot ? 'is-focused' : ''}"
+          class="live-topo-node kind-bot live-topo-card ${isSelectedBot ? 'is-focused' : ''}"
           data-action="live-topo-bot"
           data-bot="${esc(n.botName)}"
           title="点击按 Bot「${esc(n.botName)}」筛选（再次点击恢复全部）"
         >
-          <div class="lt-head">
-            <span class="lt-kind-pill pill-bot">🤖 Bot</span>
-            <span class="lt-badge badge-conc">🔥 ${esc(n.badge || '活跃')}</span>
+          <div class="ltc-top">
+            <span class="ltc-tag-wrap">
+              <span class="sq ${isActive ? 'sq-ok' : 'sq-mute'}"></span>
+              <span class="ltc-kind mono">BOT</span>
+              ${n.hostLabel ? `<span class="lt-host-tag mono">${esc(n.hostLabel)}</span>` : ''}
+            </span>
+            <span class="ltc-metric mono">${esc(n.badge || '活跃')}</span>
           </div>
-          <div class="lt-title">${esc(n.title)}${n.hostLabel ? ` <span class="lt-host-tag">${esc(n.hostLabel)}</span>` : ''}</div>
-          <div class="lt-sub">${esc(n.subtitle || '')}</div>
+          <div class="ltc-title">bot:${esc(n.title || n.botName)}</div>
+          <div class="ltc-sub mono">${esc(n.subtitle || '活跃中')}</div>
         </button>
       `
     }
     if (n.kind === 'item') {
       const isSelected = state.selectedNodeNum === n.itemNumber
+      const cleanTitle = (n.title || '').replace(/^#\d+\s*/, '')
+      const subText = [n.subtitle || n.botName, n.hostLabel].filter(Boolean).join(' · ')
       return `
         <button
           type="button"
-          class="live-topo-node kind-item ${isSelected ? 'is-focused' : ''}"
+          class="live-topo-node kind-item live-topo-card ${isSelected ? 'is-focused' : ''}"
           data-action="select-node"
           data-node="${n.itemNumber}"
           data-bot="${esc(n.botName)}"
           title="点击查看 Item #${n.itemNumber} 详情与关联 Worker"
         >
-          <div class="lt-head">
-            <span class="lt-kind-pill pill-item">${n.priority ? `${esc(n.priority)} · ` : ''}Item #${n.itemNumber}</span>
-            <span class="lt-badge badge-item">${esc(n.badge || '运行中')}</span>
+          <div class="ltc-top">
+            <span class="ltc-tag-wrap">
+              <span class="sq sq-ok"></span>
+              <span class="ltc-kind mono">#${n.itemNumber}${n.priority ? ` · ${esc(n.priority)}` : ''}</span>
+            </span>
+            <span class="ltc-metric mono">${esc(n.badge || '进行中')}</span>
           </div>
-          <div class="lt-title">${esc((n.title || '').replace(/^#\d+\s*/, ''))}</div>
-          <div class="lt-sub">${esc(n.subtitle || n.botName)}</div>
+          <div class="ltc-title">${esc(cleanTitle)}</div>
+          <div class="ltc-sub">${esc(subText)}</div>
         </button>
       `
     }
     if (n.kind === 'worker') {
       const isWaiting = n.status === 'waiting'
       const elapsed = n.startedAt ? formatLiveElapsed(n.startedAt) : ''
+      const subText = [n.agentDisplay || n.subtitle || n.dispatchId || '', n.hostLabel].filter(Boolean).join(' · ')
       return `
         <button
           type="button"
-          class="live-topo-node kind-worker ${isWaiting ? 'is-waiting' : 'is-running'}"
+          class="live-topo-node kind-worker live-topo-card ${isWaiting ? 'is-waiting' : 'is-running'}"
           data-action="open-worker"
           data-dispatch="${esc(n.dispatchId || '')}"
           data-bot="${esc(n.botName || '')}"
@@ -3425,45 +3748,50 @@
           data-chat="${esc(n.chatId || '')}"
           title="点击定位 Worker 终端或关联对话（${esc(n.dispatchId || '')}）"
         >
-          <div class="lt-head">
-            <span class="lt-kind-pill ${isWaiting ? 'pill-waiting' : 'pill-worker'}">
-              <span class="lt-live-dot ${isWaiting ? 'dot-waiting' : ''}"></span>
-              ${isWaiting ? '等待 Worker' : '运行 Worker'}
+          <div class="ltc-top">
+            <span class="ltc-tag-wrap">
+              <span class="sq ${isWaiting ? 'sq-warn' : 'sq-ok'}"></span>
+              <span class="ltc-kind mono">${isWaiting ? 'Wait' : 'Worker'}</span>
             </span>
             ${
               elapsed
-                ? `<span class="lt-elapsed" data-live-elapsed-since="${Number(n.startedAt)}" data-live-elapsed-prefix="">⏱ ${esc(elapsed)}</span>`
-                : `<span class="lt-badge">${esc(n.badge || '')}</span>`
+                ? `<span class="ltc-metric lt-elapsed mono" data-live-elapsed-since="${Number(n.startedAt)}" data-live-elapsed-prefix="">${esc(elapsed)}</span>`
+                : `<span class="ltc-metric mono">${esc(n.badge || '')}</span>`
             }
           </div>
-          <div class="lt-title">${esc(n.title)}</div>
-          <div class="lt-sub">${esc(n.agentDisplay || n.subtitle || n.dispatchId || '')}</div>
+          <div class="ltc-title">${esc(n.title)}</div>
+          <div class="ltc-sub mono">${esc(subText)}</div>
         </button>
       `
     }
     // kind === 'chat'
     const chatElapsed = n.startedAt ? formatLiveElapsed(n.startedAt) : ''
+    const chatSub = [n.botName, n.agentDisplay || '活跃对话', n.hostLabel].filter(Boolean).join(' · ')
     return `
       <button
         type="button"
-        class="live-topo-node kind-chat"
+        class="live-topo-node kind-chat live-topo-card"
         data-action="open-active-chat"
         data-bot="${esc(n.botName)}"
         data-chat="${esc(n.chatId || '')}"
+        data-session="${esc(n.chatId || '')}"
         data-workspace="${esc(n.workspaceId || '')}"
         data-terminal="${esc(n.terminalId || '')}"
         title="点击直达 Bot「${esc(n.botName)}」运行中对话窗口"
       >
-        <div class="lt-head">
-          <span class="lt-kind-pill pill-chat"><span class="lt-live-dot dot-chat"></span>💬 活跃对话</span>
+        <div class="ltc-top">
+          <span class="ltc-tag-wrap">
+            <span class="sq sq-blue"></span>
+            <span class="ltc-kind mono">对话</span>
+          </span>
           ${
             chatElapsed
-              ? `<span class="lt-elapsed" data-live-elapsed-since="${Number(n.startedAt)}" data-live-elapsed-prefix="">⏱ ${esc(chatElapsed)}</span>`
-              : ''
+              ? `<span class="ltc-metric lt-elapsed mono" data-live-elapsed-since="${Number(n.startedAt)}" data-live-elapsed-prefix="">${esc(chatElapsed)}</span>`
+              : `<span class="ltc-metric mono">活跃</span>`
           }
         </div>
-        <div class="lt-title">${esc(n.title)}</div>
-        <div class="lt-sub">${esc(n.botName)}${n.agentDisplay ? ` · ${esc(n.agentDisplay)}` : ''}</div>
+        <div class="ltc-title">${esc(n.title)}</div>
+        <div class="ltc-sub">${esc(chatSub)}</div>
       </button>
     `
   }
@@ -3506,6 +3834,7 @@
         data-action="open-active-chat"
         data-bot="${esc(n.botName)}"
         data-chat="${esc(n.chatId || '')}"
+        data-session="${esc(n.chatId || '')}"
         data-workspace="${esc(n.workspaceId || '')}"
         data-terminal="${esc(n.terminalId || '')}"
         title="点击直达 Bot「${esc(n.botName)}」运行中对话窗口"
@@ -3514,7 +3843,7 @@
           <div class="op-row-top">
             <span class="lt-row-title">${esc(n.title)}</span>
             <span class="qbadge op-status-badge mono">
-              <span class="sq sq-ok"></span>
+              <span class="sq sq-blue"></span>
               <span>对话${chatElapsed ? ` · <span class="lt-elapsed" data-live-elapsed-since="${Number(n.startedAt)}" data-live-elapsed-prefix="">${esc(chatElapsed)}</span>` : ''}</span>
             </span>
           </div>
@@ -3524,67 +3853,201 @@
     `
   }
 
-  function renderLiveExecutionTopologySection(topo, opts) {
-    const options = opts || {}
+  function renderLiveTopologySvgGraph(topo) {
     const sum = topo.summary || {}
-    const nodes = Array.isArray(topo.nodes) ? topo.nodes : []
-    const edges = Array.isArray(topo.edges) ? topo.edges : []
+    const h = buildLiveTopologyHierarchy(topo)
+    const dir = state.liveTopoDir === 'TB' ? 'TB' : 'LR'
+    const layout = computeLiveTopologyLayout(topo, dir)
 
-    const byId = new Map(nodes.map((n) => [n.id, n]))
-    const bots = nodes.filter((n) => n.kind === 'bot')
-    const itemsByBot = new Map()
-    const leavesByItem = new Map()
-    const directLeavesByBot = new Map()
-    const assignedLeafIds = new Set()
+    // Pre-highlight selected Item lineage if an Item is selected
+    let selectedFocusId = ''
+    if (state.selectedNodeNum != null) {
+      const matchedItem = h.items.find(
+        (it) =>
+          it.itemNumber === state.selectedNodeNum &&
+          (!state.selectedNodeBot || it.botName === state.selectedNodeBot)
+      )
+      if (matchedItem) selectedFocusId = matchedItem.id
+    }
+    const selectedLineage = selectedFocusId
+      ? collectLiveTopologyLineage(layout.edges, selectedFocusId)
+      : { nodeIds: new Set(), edgeIds: new Set() }
+    const hasSelectedFocus = Boolean(selectedFocusId)
 
-    for (const e of edges) {
-      const src = byId.get(e.from)
-      const dst = byId.get(e.to)
-      if (!src || !dst) continue
-      if (src.kind === 'bot' && dst.kind === 'item') {
-        if (!itemsByBot.has(src.id)) itemsByBot.set(src.id, [])
-        if (!itemsByBot.get(src.id).some((x) => x.id === dst.id)) itemsByBot.get(src.id).push(dst)
-      } else if (src.kind === 'item' && (dst.kind === 'worker' || dst.kind === 'chat')) {
-        if (!leavesByItem.has(src.id)) leavesByItem.set(src.id, [])
-        if (!leavesByItem.get(src.id).some((x) => x.id === dst.id)) leavesByItem.get(src.id).push(dst)
-        assignedLeafIds.add(dst.id)
-      } else if (src.kind === 'bot' && (dst.kind === 'worker' || dst.kind === 'chat')) {
-        if (!directLeavesByBot.has(src.id)) directLeavesByBot.set(src.id, [])
-        if (!directLeavesByBot.get(src.id).some((x) => x.id === dst.id)) directLeavesByBot.get(src.id).push(dst)
-        assignedLeafIds.add(dst.id)
-      }
+    let headersHtml = ''
+    if (layout.direction === 'LR') {
+      headersHtml = layout.tierHeaders
+        .map(
+          (th) => `
+            <div class="lt-tier-label" style="left:${th.x}px;top:${th.y}px;width:${th.width}px;">
+              <span>${esc(th.label)}</span>
+              <span class="lt-tier-cnt mono">${th.count}</span>
+            </div>
+          `
+        )
+        .join('')
+    } else if (layout.tierHeaders.length > 0) {
+      headersHtml = `
+        <div class="lt-tb-breadcrumb" style="left:12px;top:9px;width:${layout.width - 24}px;">
+          ${layout.tierHeaders
+            .map(
+              (th) =>
+                `<span class="lt-tb-crumb"><span>${esc(th.shortLabel || th.label)}</span><span class="lt-tier-cnt mono">${th.count}</span></span>`
+            )
+            .join('<span class="lt-tb-sep" aria-hidden="true">→</span>')}
+        </div>
+      `
     }
 
-    const botByName = new Map(bots.map((b) => [b.botName, b]))
-    for (const n of nodes) {
-      if (n.kind === 'item') {
-        const b = botByName.get(n.botName)
-        if (b) {
-          if (!itemsByBot.has(b.id)) itemsByBot.set(b.id, [])
-          if (!itemsByBot.get(b.id).some((x) => x.id === n.id)) itemsByBot.get(b.id).push(n)
+    const svgEdgesHtml = layout.edges
+      .map((e, idx) => {
+        const edgeId = `lt-ep-${idx}`
+        const isActiveEdge = hasSelectedFocus && selectedLineage.edgeIds.has(e.id)
+        let toneCls = 'lt-tone-owns'
+        let markerId = 'lt-arrow-owns'
+        let dotCls = 'lt-dot-ok'
+        if (e.kind === 'depends') {
+          toneCls = 'lt-tone-dep'
+          markerId = 'lt-arrow-dep'
+          dotCls = 'lt-dot-warn'
+        } else if (e.kind === 'chat') {
+          toneCls = 'lt-tone-chat'
+          markerId = 'lt-arrow-chat'
+          dotCls = 'lt-dot-chat'
+        } else if (e.kind === 'executes') {
+          if (e.isWaiting) {
+            toneCls = 'lt-tone-warn'
+            markerId = 'lt-arrow-warn'
+            dotCls = 'lt-dot-warn'
+          } else {
+            toneCls = 'lt-tone-ok'
+            markerId = 'lt-arrow-ok'
+            dotCls = 'lt-dot-ok'
+          }
         }
-      } else if ((n.kind === 'worker' || n.kind === 'chat') && !assignedLeafIds.has(n.id)) {
-        const b = botByName.get(n.botName)
-        if (b) {
-          if (!directLeavesByBot.has(b.id)) directLeavesByBot.set(b.id, [])
-          directLeavesByBot.get(b.id).push(n)
-          assignedLeafIds.add(n.id)
-        }
-      }
-    }
+        const pulseDotHtml = e.isAnimated
+          ? `<circle r="2.1" class="lt-pulse-dot ${dotCls}">
+              <animateMotion dur="${e.kind === 'chat' ? '3.6s' : '3.2s'}" repeatCount="indefinite" begin="${((idx % 5) * 0.45).toFixed(2)}s">
+                <mpath href="#${edgeId}" />
+              </animateMotion>
+            </circle>`
+          : ''
+        return `
+          <g
+            class="lt-edge-group ${toneCls} ${isActiveEdge ? 'is-lt-active' : ''}"
+            data-edge-id="${esc(e.id)}"
+            data-from="${esc(e.from)}"
+            data-to="${esc(e.to)}"
+          >
+            <path
+              id="${edgeId}"
+              class="lt-edge-path ${toneCls}"
+              d="${e.path}"
+              marker-end="url(#${markerId})"
+            />
+            <circle class="lt-port-dot ${toneCls}" cx="${e.x1}" cy="${e.y1}" r="2" />
+            ${pulseDotHtml}
+          </g>
+        `
+      })
+      .join('')
 
-    const treeGroupsHtml = bots
+    const nodesHtml = h.nodes
+      .map((n) => {
+        const p = layout.posById[n.id]
+        if (!p) return ''
+        const isActiveNode = hasSelectedFocus && selectedLineage.nodeIds.has(n.id)
+        return `
+          <div
+            class="live-topo-node-wrap ${isActiveNode ? 'is-lt-active' : ''}"
+            data-lt-node-id="${esc(n.id)}"
+            style="left:${p.x}px;top:${p.y}px;width:${p.width}px;height:${p.height}px;"
+          >
+            ${renderLiveTopologyNodeCard(n)}
+          </div>
+        `
+      })
+      .join('')
+
+    const workerCount = (sum.runningWorkers || 0) + (sum.waitingWorkers || 0)
+    const waitingCount = sum.waitingWorkers || 0
+    const chatCount = sum.activeChats || h.execs.filter((n) => n.kind === 'chat').length
+    const summaryText = [
+      `${sum.activeBots || h.bots.length} Bot`,
+      `${sum.runningItems || h.items.length} 任务`,
+      workerCount > 0 ? `${workerCount}W` : '',
+      chatCount > 0 ? `${chatCount} 对话` : ''
+    ]
+      .filter(Boolean)
+      .join(' · ')
+
+    return `
+      <div class="live-topo-graph-shell" data-live-topo-dir="${layout.direction}">
+        <div class="live-topo-graph-scroll">
+          <div
+            class="live-topo-stage ${hasSelectedFocus ? 'has-lt-focus' : ''}"
+            data-live-topo-dir="${layout.direction}"
+            data-selected-lt-id="${esc(selectedFocusId)}"
+            style="width:${layout.width}px;height:${layout.height}px;"
+            role="group"
+            aria-label="Bot → 运行中任务 → Worker / 活跃对话 3 列实时拓扑图"
+          >
+            ${headersHtml}
+            <svg
+              class="live-topo-svg"
+              style="width:${layout.width}px;height:${layout.height}px;"
+              viewBox="0 0 ${layout.width} ${layout.height}"
+              width="${layout.width}"
+              height="${layout.height}"
+              aria-hidden="true"
+            >
+              <defs>
+                <marker id="lt-arrow-owns" viewBox="0 0 6 6" refX="5.5" refY="3" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                  <path d="M 0.5 1 L 5.5 3 L 0.5 5 z" class="lt-marker-owns" />
+                </marker>
+                <marker id="lt-arrow-ok" viewBox="0 0 6 6" refX="5.5" refY="3" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                  <path d="M 0.5 1 L 5.5 3 L 0.5 5 z" class="lt-marker-ok" />
+                </marker>
+                <marker id="lt-arrow-warn" viewBox="0 0 6 6" refX="5.5" refY="3" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                  <path d="M 0.5 1 L 5.5 3 L 0.5 5 z" class="lt-marker-warn" />
+                </marker>
+                <marker id="lt-arrow-chat" viewBox="0 0 6 6" refX="5.5" refY="3" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                  <path d="M 0.5 1 L 5.5 3 L 0.5 5 z" class="lt-marker-chat" />
+                </marker>
+                <marker id="lt-arrow-dep" viewBox="0 0 6 6" refX="5.5" refY="3" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                  <path d="M 0.5 1 L 5.5 3 L 0.5 5 z" class="lt-marker-dep" />
+                </marker>
+              </defs>
+              ${svgEdgesHtml}
+            </svg>
+            ${nodesHtml}
+          </div>
+        </div>
+        <div class="lt-graph-legend">
+          <div class="lt-legend-items">
+            <span class="lt-leg-item"><span class="lt-leg-line is-solid-ok"></span>Worker</span>
+            ${waitingCount > 0 ? '<span class="lt-leg-item"><span class="lt-leg-line is-solid-warn"></span>等待</span>' : ''}
+            <span class="lt-leg-item"><span class="lt-leg-line is-dashed-chat"></span>对话</span>
+          </div>
+          <span class="lt-legend-summary mono">${esc(summaryText)}</span>
+        </div>
+      </div>
+    `
+  }
+
+  function renderLiveTopologyTreeList(topo) {
+    const h = buildLiveTopologyHierarchy(topo)
+
+    const treeGroupsHtml = h.bots
       .map((b) => {
         const isSelectedBot = state.selectedBot === b.botName
-        const botItems = itemsByBot.get(b.id) || []
-        const botDirectLeaves = (directLeavesByBot.get(b.id) || []).filter(
-          (lf) => !botItems.some((it) => (leavesByItem.get(it.id) || []).some((x) => x.id === lf.id))
-        )
+        const botItems = h.itemsByBot.get(b.id) || []
+        const botDirectLeaves = h.directLeavesByBot.get(b.id) || []
 
         const itemsHtml = botItems
           .map((it) => {
             const isSelected = state.selectedNodeNum === it.itemNumber
-            const leaves = leavesByItem.get(it.id) || []
+            const leaves = h.leavesByItem.get(it.id) || []
             const cleanTitle = (it.title || '').replace(/^#\d+\s*/, '')
             const metaText = [it.priority, it.subtitle].filter(Boolean).join(' · ')
             return `
@@ -3649,6 +4112,19 @@
       })
       .join('')
 
+    return `
+      <div class="op-list live-tree-list" role="tree" aria-label="Bot → 任务 → Worker / 对话三层实时拓扑">
+        ${treeGroupsHtml}
+      </div>
+    `
+  }
+
+  function renderLiveExecutionTopologySection(topo, opts) {
+    const options = opts || {}
+    const sum = topo.summary || {}
+    const liveView = state.liveTopoView === 'list' ? 'list' : 'graph'
+    const liveDir = state.liveTopoDir === 'TB' ? 'TB' : 'LR'
+
     const modeSwitchHtml = options.showModeToggle
       ? `
         <div class="topo-mode-switch" role="tablist" aria-label="拓扑模式">
@@ -3658,20 +4134,102 @@
       `
       : ''
 
+    const viewSwitchHtml = `
+      <div class="lt-view-switch" role="tablist" aria-label="实时拓扑展示形态">
+        <button type="button" class="lt-view-btn ${liveView === 'list' ? 'active' : ''}" role="tab" aria-selected="${liveView === 'list'}" data-action="live-topo-view" data-view="list">清单</button>
+        <button type="button" class="lt-view-btn ${liveView === 'graph' ? 'active' : ''}" role="tab" aria-selected="${liveView === 'graph'}" data-action="live-topo-view" data-view="graph">拓扑图</button>
+      </div>
+    `
+
+    const dirToggleHtml =
+      liveView === 'graph'
+        ? `
+          <button
+            type="button"
+            class="lt-dir-btn"
+            data-action="toggle-live-topo-dir"
+            title="${liveDir === 'LR' ? '当前 3 列水平流，点击切换垂直流（窄屏免横向滚动）' : '当前垂直流，点击切换 3 列水平流'}"
+          >${liveDir === 'LR' ? '⇄ 水平流' : '⇅ 垂直流'}</button>
+        `
+        : ''
+
+    const bodyHtml =
+      liveView === 'list' ? renderLiveTopologyTreeList(topo) : renderLiveTopologySvgGraph(topo)
+
     return `
-      <section class="deck-section live-topo-section">
+      <section class="deck-section live-topo-section" data-live-topo-view="${liveView}">
         <div class="sec-lbl live-topo-sec-lbl">
           <span class="live-topo-sec-title" title="⚡ 实时运行并发拓扑图">⚡ 实时运行并发拓扑图</span>
           <div class="live-topo-sec-actions">
             ${modeSwitchHtml}
+            ${viewSwitchHtml}
+            ${dirToggleHtml}
             <span class="mono live-tag">LIVE · ${sum.totalConcurrency || 0}</span>
           </div>
         </div>
-        <div class="op-list live-tree-list" role="tree" aria-label="Bot → 任务 → Worker / 对话三层实时拓扑">
-          ${treeGroupsHtml}
-        </div>
+        ${bodyHtml}
       </section>
     `
+  }
+
+  function applyLiveTopoFocusToStage(stage, focusNodeId) {
+    if (!stage || typeof stage.querySelectorAll !== 'function') return
+    const effectiveId = focusNodeId || (stage.getAttribute ? stage.getAttribute('data-selected-lt-id') : '') || ''
+    const nodeWraps = stage.querySelectorAll('.live-topo-node-wrap[data-lt-node-id]')
+    const edgeGroups = stage.querySelectorAll('.lt-edge-group[data-edge-id]')
+    if (!effectiveId) {
+      if (stage.classList) stage.classList.remove('has-lt-focus')
+      for (const nw of nodeWraps) {
+        if (nw.classList) nw.classList.remove('is-lt-active')
+      }
+      for (const eg of edgeGroups) {
+        if (eg.classList) eg.classList.remove('is-lt-active')
+      }
+      return
+    }
+    const edges = []
+    for (const eg of edgeGroups) {
+      edges.push({
+        id: eg.getAttribute('data-edge-id') || '',
+        from: eg.getAttribute('data-from') || '',
+        to: eg.getAttribute('data-to') || ''
+      })
+    }
+    const lineage = collectLiveTopologyLineage(edges, effectiveId)
+    if (stage.classList) stage.classList.add('has-lt-focus')
+    for (const nw of nodeWraps) {
+      const nid = nw.getAttribute('data-lt-node-id') || ''
+      if (nw.classList) nw.classList.toggle('is-lt-active', lineage.nodeIds.has(nid))
+    }
+    for (const eg of edgeGroups) {
+      const eid = eg.getAttribute('data-edge-id') || ''
+      if (eg.classList) eg.classList.toggle('is-lt-active', lineage.edgeIds.has(eid))
+    }
+  }
+
+  function handleLiveTopoPointerOver(ev) {
+    const target = ev && ev.target && ev.target.closest ? ev.target.closest('.live-topo-node-wrap[data-lt-node-id]') : null
+    if (!target) return
+    const stage = target.closest('.live-topo-stage')
+    if (!stage) return
+    const nodeId = target.getAttribute('data-lt-node-id') || ''
+    if (nodeId) applyLiveTopoFocusToStage(stage, nodeId)
+  }
+
+  function handleLiveTopoPointerOut(ev) {
+    const target = ev && ev.target && ev.target.closest ? ev.target.closest('.live-topo-node-wrap[data-lt-node-id]') : null
+    if (!target) return
+    const stage = target.closest('.live-topo-stage')
+    if (!stage) return
+    const related = ev && ev.relatedTarget && ev.relatedTarget.closest ? ev.relatedTarget.closest('.live-topo-node-wrap[data-lt-node-id]') : null
+    if (related && related.closest && related.closest('.live-topo-stage') === stage) {
+      const nextId = related.getAttribute('data-lt-node-id') || ''
+      if (nextId) {
+        applyLiveTopoFocusToStage(stage, nextId)
+        return
+      }
+    }
+    applyLiveTopoFocusToStage(stage, '')
   }
 
   // ---------------------------------------------------------------------------
@@ -5753,6 +6311,24 @@
       return
     }
 
+    if (action === 'live-topo-view') {
+      const nextView = target.getAttribute('data-view')
+      if (nextView === 'graph' || nextView === 'list') {
+        state.liveTopoView = nextView
+        saveLiveTopoViewToLocalStorage(nextView)
+        render()
+      }
+      return
+    }
+
+    if (action === 'toggle-live-topo-dir') {
+      const nextDir = state.liveTopoDir === 'TB' ? 'LR' : 'TB'
+      state.liveTopoDir = nextDir
+      saveLiveTopoDirToLocalStorage(nextDir)
+      render()
+      return
+    }
+
     if (action === 'live-topo-bot') {
       const bName = target.getAttribute('data-bot') || ''
       if (bName) {
@@ -6155,7 +6731,7 @@
       const botName = target.getAttribute('data-bot') || ''
       const environment = target.getAttribute('data-env') || null
       const workspaceId = target.getAttribute('data-workspace') || ''
-      const sessionId = target.getAttribute('data-session') || ''
+      const sessionId = target.getAttribute('data-session') || target.getAttribute('data-chat') || ''
       const terminalId = target.getAttribute('data-terminal') || ''
       await openItemInOrca(botName, sessionId, null, null, { workspaceId, terminalId, environment })
       return
@@ -6559,6 +7135,10 @@
       root.addEventListener('keydown', handleKeyDown)
       root.addEventListener('change', handleChangeOrInput)
       root.addEventListener('input', handleChangeOrInput)
+      root.addEventListener('mouseover', handleLiveTopoPointerOver)
+      root.addEventListener('mouseout', handleLiveTopoPointerOut)
+      root.addEventListener('focusin', handleLiveTopoPointerOver)
+      root.addEventListener('focusout', handleLiveTopoPointerOut)
     }
 
     if (window.orca && window.orca.plugin && typeof window.orca.plugin.on === 'function') {
@@ -6640,6 +7220,7 @@
     }
 
     loadAppearanceFromLocalStorage()
+    loadLiveTopoPrefsFromLocalStorage()
     void hydrateAppearanceFromOrcaSettings()
 
     if (
@@ -6708,6 +7289,13 @@
     // Default to DAG Command Deck immediately
     void refreshDag(false)
     startPolling()
+  }
+
+  if (typeof window !== 'undefined' && window) {
+    window.__bpbLiveTopoApi = {
+      computeLiveTopologyLayout,
+      collectLiveTopologyLineage
+    }
   }
 
   init()
